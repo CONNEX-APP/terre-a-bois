@@ -2,7 +2,7 @@
    Carte hors ligne des lots du cadastre, boussole « trouver la ligne », essences, points et lignes.
    Basée sur l'app du Domaine du Doré Noir (CONNEX-APP). */
 'use strict';
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.1.0';
 
 /* Serveur de données facultatif (Google Apps Script, voir google-apps-script/Code.gs).
    Avec le serveur : Kevin, son chum et son frère voient et modifient les mêmes données.
@@ -129,33 +129,49 @@ let suivi = null;         // { ri, dir } : ligne suivie
 let outil = null;         // dessin en cours
 let pickLots = false;     // mode choix des lots
 
-const VIDE = () => ({ version: 1, maj: null, lots: [], voisins: [], decalage: [0, 0], points: [], lignes: [], zones: [] });
+const VIDE = () => ({ version: 1, maj: null, metaMaj: '', lots: [], voisins: [], decalage: [0, 0], points: [], lignes: [], zones: [], supprimes: {} });
+const nowIso = () => new Date().toISOString();
+const APPAREIL = (() => { let d = null; try { d = localStorage.getItem('tab.appareil'); if (!d) { d = 'a-' + Math.random().toString(36).slice(2, 10); localStorage.setItem('tab.appareil', d); } } catch (e) { d = 'a-inconnu'; } return d; })();
+const visible = (p) => p.vis !== 'moi' || p.auteur === APPAREIL;
+function supprimer(coll, id) { terre[coll] = terre[coll].filter((x) => x.id !== id); terre.supprimes[id] = nowIso(); }
+function toucherMeta() { terre.metaMaj = nowIso(); }
 
-/* ---------- Données de la terre ---------- */
+/* ---------- Données de la terre (partagées) ---------- */
 function saveTerre(push = true) {
-  terre.maj = new Date().toISOString();
+  terre.maj = nowIso();
   store.set('terre', terre); store.set('dirty', true);
-  buildRings(); renderData();
-  if (push) pushRemote();
+  buildRings(); renderData(); refreshStatus();
+  if (push) synchro();
 }
 async function loadTerre() {
   const local = store.get('terre');
   let pub = null;
   try { pub = await (await fetch('data/terre.json', { cache: 'no-cache' })).json(); } catch (e) {}
-  if (API && navigator.onLine) { try { const j = await (await fetch(API + '?f=terre')).json(); if (j && j.data) pub = j.data; } catch (e) {} }
-  // la version publiée (GitHub ou serveur) gagne si elle est plus récente que celle de l'appareil
-  if (local && (!pub || (local.maj || '') >= (pub.maj || ''))) terre = local;
-  else { terre = pub || VIDE(); store.set('terre', terre); store.set('dirty', false); }
+  if (local && (!pub || (local.maj || '') >= (pub.maj || '') || API)) terre = local;
+  else { terre = pub || VIDE(); }
   terre = Object.assign(VIDE(), terre);
+  // première ouverture avec le serveur : partir des lots publiés sur GitHub
+  if (API && pub && !terre.lots.length && pub.lots && pub.lots.length) { terre.lots = pub.lots; terre.voisins = pub.voisins || []; terre.metaMaj = pub.metaMaj || ''; }
+  store.set('terre', terre);
 }
-async function pushRemote() {
-  if (!API || !owner || !navigator.onLine) { refreshStatus(); return; }
+/* Synchro : on envoie toute la terre de l'appareil, le serveur fusionne (le plus récent gagne, point par point)
+   et renvoie la version commune. Fonctionne hors ligne : ça repart au retour du réseau. */
+let syncEnCours = false, derniereSync = 0;
+async function synchro(silencieux = true) {
+  if (!API || !navigator.onLine || syncEnCours) { refreshStatus(); return; }
+  syncEnCours = true;
   try {
-    const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'save', nip: store.get('nipClair'), data: terre }) });
+    const r = await fetch(API, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+      body: JSON.stringify({ action: 'sync', nip: owner ? store.get('nipClair') : '', data: terre }) });
     const j = await r.json();
-    if (j.ok) store.set('dirty', false); else toast('Serveur : ' + (j.error || 'refusé'));
+    if (j.ok && j.data) {
+      const avant = JSON.stringify([terre.lots, terre.voisins, terre.points, terre.lignes, terre.zones]);
+      terre = Object.assign(VIDE(), j.data);
+      store.set('terre', terre); store.set('dirty', false); derniereSync = Date.now();
+      if (JSON.stringify([terre.lots, terre.voisins, terre.points, terre.lignes, terre.zones]) !== avant) { buildRings(); renderData(); if (!silencieux) toast('Données mises à jour'); }
+    } else if (!silencieux) toast('Serveur : ' + (j.error || 'refusé'));
   } catch (e) { /* on réessaiera au retour du réseau */ }
-  refreshStatus();
+  syncEnCours = false; refreshStatus();
 }
 
 /* ---------- Cadastre ---------- */
@@ -189,6 +205,11 @@ async function loadCadastre(force = false) {
   } catch (e) { console.warn('[TAB] cadastre', e); return false; }
 }
 function normaliser(j) { j.features = (j.features || []).filter((f) => f.geometry); j.features.forEach((f) => { const p = f.properties || {}; f.properties = { lot: String(p.lot != null ? p.lot : (p.NO_LOT || '')).replace(/\s/g, '') }; }); return j; }
+function calculDecalage() {
+  const reps = terre.points.filter((p) => p.type === 'repere' && p.coin && p.recaler);
+  if (!reps.length) return [0, 0];
+  return [reps.reduce((s, p) => s + p.coord[0] - p.coin[0], 0) / reps.length, reps.reduce((s, p) => s + p.coord[1] - p.coin[1], 0) / reps.length];
+}
 const shift = (p) => [p[0] + terre.decalage[0], p[1] + terre.decalage[1]];
 function lotFeatures(shifted = true) {
   if (!cadastre) return [];
@@ -211,7 +232,7 @@ function coins(ring) {
   return out;
 }
 function buildRings() {
-  rings = [];
+  rings = []; terre.decalage = calculDecalage();
   const feats = lotFeatures(true);
   const cibles = terre.lots.length ? feats.filter((f) => f.properties.choisi) : feats;
   cibles.forEach((f) => {
@@ -325,7 +346,7 @@ function renderData() {
 function renderMarkers() {
   markers.forEach((m) => m.remove()); markers = [];
   terre.points.forEach((p) => {
-    if (p.vis === 'moi' && !owner) return;
+    if (!visible(p)) return;
     const t = POINTS[p.type] || POINTS.autre;
     const el = document.createElement('div'); el.className = 'pin' + (p.vis === 'moi' ? ' moi' : ''); el.textContent = t.i;
     el.addEventListener('click', (e) => { e.stopPropagation(); fichePoint(p); });
@@ -543,27 +564,27 @@ function ficheLot(lot, ll) {
   const choisi = terre.lots.includes(lot), voisin = terre.voisins.includes(lot);
   const act = [];
   if (owner) act.push([choisi ? 'RETIRER DE NOTRE TERRE' : 'AJOUTER À NOTRE TERRE', () => { toggleLot(lot); ficheLot(lot, ll); }, choisi ? 'ghost' : '']);
-  if (owner && !choisi) act.push([voisin ? 'RETIRER DES VOISINS' : 'MARQUER VOISIN', () => { const i = terre.voisins.indexOf(lot); if (i >= 0) terre.voisins.splice(i, 1); else terre.voisins.push(lot); saveTerre(); ficheLot(lot, ll); }, 'ghost']);
+  if (owner && !choisi) act.push([voisin ? 'RETIRER DES VOISINS' : 'MARQUER VOISIN', () => { const i = terre.voisins.indexOf(lot); if (i >= 0) terre.voisins.splice(i, 1); else terre.voisins.push(lot); toucherMeta(); saveTerre(); ficheLot(lot, ll); }, 'ghost']);
   fiche('<h3>Lot ' + esc(lot) + '</h3><p class="muted">' + (choisi ? 'Fait partie de la terre' : voisin ? 'Terre voisine' : 'Lot voisin') + ' · ' + fmtHa(a) + '</p>' +
     '<p class="small muted">Superficie calculée sur le plan du cadastre (illustratif). Seul un arpenteur-géomètre fixe la limite.</p>', act);
 }
 function fichePoint(p) {
   const t = POINTS[p.type] || POINTS.autre;
   const act = [['TROUVER', () => { naviguerVers(p.coord, p.nom || t.nom); }]];
-  if (owner) act.push(['MODIFIER', () => formPoint(p)]);
+  act.push(['MODIFIER', () => formPoint(p)]);
   fiche('<h3>' + t.i + ' ' + esc(p.nom || t.nom) + '</h3><p class="muted small">' + esc(t.nom) + (p.vis === 'moi' ? ' · visible pour moi seulement' : '') + distIci(p.coord) + '</p>' +
     (p.note ? '<p>' + esc(p.note) + '</p>' : '') + (p.type === 'repere' && p.coin ? '<p class="small muted">Associé au coin du cadastre à ' + fmtM(dist(p.coin, p.coord)) + (p.recaler ? ' · sert au recalage' : '') + '</p>' : ''), act);
 }
 function ficheZone(z, lot) {
   const e = ESSENCES[z.essence] || ESSENCES.autre;
   const act = [];
-  if (owner) act.push(['MODIFIER', () => formZone(z)]);
+  act.push(['MODIFIER', () => formZone(z)]);
   if (lot) act.push(['LOT ' + (lot.properties ? lot.properties.lot : lot.lot), () => ficheLot(lot.properties ? lot.properties.lot : lot.lot)]);
   fiche('<h3><span class="sw" style="display:inline-block;background:' + e.c + '"></span> ' + esc(z.nom || e.nom) + '</h3><p class="muted small">' + esc(e.nom) + ' · ' + fmtHa(areaM2(ferme(z.coords))) + '</p>' + (z.note ? '<p>' + esc(z.note) + '</p>' : ''), act);
 }
 function ficheLigne(l) {
   const t = LIGNES[l.type] || LIGNES.autre;
-  const act = owner ? [['MODIFIER', () => formLigne(l)]] : [];
+  const act = [['MODIFIER', () => formLigne(l)]];
   fiche('<h3>' + esc(l.nom || t.nom) + '</h3><p class="muted small">' + esc(t.nom) + ' · ' + fmtM(lenM(l.coords)) + '</p>' + (l.note ? '<p>' + esc(l.note) + '</p>' : ''), act);
 }
 let navCible = null;
@@ -582,14 +603,13 @@ function fermerSheet() { $('sheet').hidden = true; $('sheet-bg').hidden = true; 
 function bind(id, fn) { const el = $(id); if (el) el.onclick = fn; }
 
 function menuAjout() {
-  if (!owner) { toast('Ajouter est réservé au propriétaire (appui long sur le logo).'); return; }
   sheet('<h2>AJOUTER</h2><div class="grid2">' +
     '<button class="choix" id="a-point"><i>📍</i>Point</button>' +
     '<button class="choix" id="a-repere"><i>⊕</i>Repère d\'arpentage</button>' +
     '<button class="choix" id="a-zone"><i>▰</i>Zone d\'essence</button>' +
     '<button class="choix" id="a-ligne"><i>〰</i>Ligne (ruisseau, chemin…)</button>' +
     '<button class="choix" id="a-trace"><i>👣</i>Ligne en marchant</button>' +
-    '<button class="choix" id="a-lots"><i>▦</i>Choisir nos lots</button>' +
+    (owner ? '<button class="choix" id="a-lots"><i>▦</i>Choisir nos lots</button>' : '') +
     '</div><div class="note">Touche la carte pour placer les sommets, ou utilise « ICI (GPS) » pour ajouter ta position (moyenne si tu restes immobile).</div>');
   bind('a-point', () => debutOutil('point'));
   bind('a-repere', () => debutOutil('repere'));
@@ -602,7 +622,7 @@ function menuListe() {
   const lots = terre.voisins.map((l) => '<div class="item" data-lot="' + esc(l) + '"><span class="sw" style="background:#FF9A4D"></span><div class="t"><b>Lot ' + esc(l) + '</b><span>Terre voisine</span></div></div>').join('') + terre.lots.map((l) => '<div class="item" data-lot="' + esc(l) + '"><span class="sw" style="background:#FFE14D"></span><div class="t"><b>Lot ' + esc(l) + '</b></div></div>').join('');
   const zones = terre.zones.map((z) => { const e = ESSENCES[z.essence] || ESSENCES.autre;
     return '<div class="item" data-z="' + z.id + '"><span class="sw" style="background:' + e.c + '"></span><div class="t"><b>' + esc(z.nom || e.nom) + '</b><span>' + esc(e.nom) + ' · ' + fmtHa(areaM2(ferme(z.coords))) + '</span></div></div>'; }).join('');
-  const pts = terre.points.filter((p) => owner || p.vis !== 'moi').map((p) => { const t = POINTS[p.type] || POINTS.autre;
+  const pts = terre.points.filter(visible).map((p) => { const t = POINTS[p.type] || POINTS.autre;
     return '<div class="item" data-p="' + p.id + '"><span>' + t.i + '</span><div class="t"><b>' + esc(p.nom || t.nom) + '</b><span>' + esc(t.nom) + (pos ? ' · ' + fmtM(dist(pos, p.coord)) : '') + '</span></div></div>'; }).join('');
   const lg = terre.lignes.map((l) => { const t = LIGNES[l.type] || LIGNES.autre;
     return '<div class="item" data-l="' + l.id + '"><span class="sw" style="background:' + t.c + '"></span><div class="t"><b>' + esc(l.nom || t.nom) + '</b><span>' + esc(t.nom) + ' · ' + fmtM(lenM(l.coords)) + '</span></div></div>'; }).join('');
@@ -631,7 +651,8 @@ function menu() {
   const hl = store.get('horsLigne');
   const nbRep = terre.points.filter((p) => p.type === 'repere' && p.coin && p.recaler).length;
   const dec = dist([0, LAT0], [terre.decalage[0], LAT0 + terre.decalage[1]]);
-  sheet('<h2>MENU</h2>' +
+  const syncTxt = API ? (store.get('dirty') ? 'Modifications à envoyer (au retour du réseau)' : 'À jour' + (derniereSync ? ' · ' + new Date(derniereSync).toLocaleTimeString('fr-CA', { hour: '2-digit', minute: '2-digit' }) : '')) : '';
+  sheet('<h2>MENU</h2>' + (API ? '<h4>PARTAGE</h4><p class="small">' + syncTxt + '</p><button class="btn ghost" id="m-sync">SYNCHRONISER MAINTENANT</button>' : '') +
     '<h4>HORS LIGNE</h4><p class="small">' + (hl ? 'Carte prête hors ligne · ' + esc(hl) : 'Pas encore téléchargée. Fais-le avec le Wi-Fi avant d\'aller en forêt.') + '</p>' +
     '<button class="btn" id="m-dl">TÉLÉCHARGER LA TERRE HORS LIGNE</button><div class="prog"><div id="m-bar"></div></div><p id="m-txt" class="small muted"></p>' +
     '<h4>CADASTRE</h4><p class="small">' + (cadastre ? (cadastre.features.length + ' lots chargés' + (cadastre.recu ? ' le ' + new Date(cadastre.recu).toLocaleDateString('fr-CA') : '')) : 'Non chargé') +
@@ -641,12 +662,13 @@ function menu() {
     (owner ? '<h4>PROPRIÉTAIRE</h4><div class="row"><button class="btn ghost" id="m-exp">EXPORTER LES DONNÉES</button><button class="btn ghost" id="m-imp">IMPORTER</button></div>' +
       '<div class="row"><button class="btn ghost" id="m-expcad">EXPORTER LE CADASTRE</button><button class="btn ghost" id="m-nip">CHANGER LE NIP</button></div>' +
       '<div class="row"><button class="btn danger" id="m-out">QUITTER LE MODE PROPRIO</button></div>' +
-      (API ? '' : '<p class="small muted">Sans serveur : les modifications restent sur cet appareil. Pour les partager, exporte <b>terre.json</b> et remplace <b>data/terre.json</b> dans GitHub.</p>')
-      : '<p class="small muted">Mode lecture. Propriétaire : appui long sur le logo.</p>') +
+      (API ? '<p class="small muted">Tout le monde peut ajouter des points, zones et lignes. Choisir les lots et les voisins demande le NIP.</p>' : '<p class="small muted">Sans serveur : les modifications restent sur cet appareil. Pour les partager, exporte <b>terre.json</b> et remplace <b>data/terre.json</b> dans GitHub.</p>')
+      : '<p class="small muted">Tu peux ajouter des points, zones et lignes (onglet AJOUTER) : ils se partagent avec les autres dès qu\'il y a du réseau.</p>') +
     '<p class="small muted" style="margin-top:16px">Version ' + APP_VERSION + ' · Imagerie © Gouvernement du Québec · Cadastre © Gouvernement du Québec · Fond © OpenFreeMap / OpenStreetMap</p>');
   bind('m-dl', telecharger);
+  bind('m-sync', async () => { await synchro(false); menu(); });
   bind('m-cad', async () => { toast('Chargement du cadastre…'); if (await loadCadastre(true)) { buildRings(); renderData(); toast(cadastre.features.length + ' lots chargés'); menu(); } else toast('Échec : le service du gouvernement ne répond pas. Réessaie plus tard.', 4000); });
-  bind('m-recal0', () => { if (confirm('Remettre les lignes à leur position du cadastre ?')) { terre.points.forEach((p) => { p.recaler = false; }); terre.decalage = [0, 0]; saveTerre(); menu(); } });
+  bind('m-recal0', () => { if (confirm('Remettre les lignes à leur position du cadastre ?')) { terre.points.forEach((p) => { if (p.recaler) { p.recaler = false; p.maj = nowIso(); } }); saveTerre(); menu(); } });
   bind('m-exp', () => telechargerFichier('terre.json', JSON.stringify(terre, null, 1)));
   bind('m-expcad', () => { if (cadastre) telechargerFichier('cadastre.geojson', JSON.stringify(cadastre)); });
   bind('m-imp', importer);
@@ -670,7 +692,7 @@ function importer() {
         normaliser(j);
         cadastre = j; store.set('cadastre', j); buildRings(); renderData(); toast('Cadastre importé : ' + j.features.length + ' lots'); return;
       }
-      if (j.points && j.zones) { if (confirm('Remplacer les données de la terre par ce fichier ?')) { terre = Object.assign(VIDE(), j); saveTerre(); toast('Données importées'); } return; }
+      if (j.points && j.zones) { if (confirm('Remplacer les données de la terre par ce fichier ?')) { terre = Object.assign(VIDE(), j); toucherMeta(); saveTerre(); toast('Données importées'); } return; }
       toast('Fichier non reconnu.');
     } catch (e) { toast('Fichier illisible.'); }
   };
@@ -681,7 +703,7 @@ function importerTrace(txt, nom) {
   let c = [...doc.querySelectorAll('trkpt, rtept')].map((n) => [+n.getAttribute('lon'), +n.getAttribute('lat')]);
   if (!c.length) { const co = doc.querySelector('LineString coordinates, coordinates'); if (co) c = co.textContent.trim().split(/\s+/).map((s) => s.split(',').map(Number).slice(0, 2)); }
   if (c.length < 2) { toast('Aucune trace trouvée.'); return; }
-  const l = { id: uid('l'), type: 'sentier', nom: nom.replace(/\.\w+$/, ''), note: '', coords: c };
+  const l = { id: uid('l'), type: 'sentier', nom: nom.replace(/\.\w+$/, ''), note: '', coords: c, maj: nowIso(), auteur: APPAREIL };
   terre.lignes.push(l); saveTerre(); fermerSheet(); zoomSur(c); formLigne(l);
 }
 
@@ -771,6 +793,7 @@ function debutChoixLots() {
 }
 function toggleLot(lot) {
   const i = terre.lots.indexOf(lot);
+  toucherMeta();
   if (i >= 0) terre.lots.splice(i, 1); else { terre.lots.push(lot); terre.voisins = terre.voisins.filter((v) => v !== lot); }
   saveTerre(!pickLots);
   if (pickLots) $('outil-txt').textContent = terre.lots.length + ' lot(s) choisi(s) : ' + terre.lots.join(', ');
@@ -858,10 +881,10 @@ function formPoint(p) {
   $('f-type').onchange = () => { if ($('f-type').value === 'repere' && !cp && cadastre) cp = coinProche(p.coord); repUI(); };
   repUI();
   bind('f-x', fermerSheet);
-  bind('f-del', () => { if (confirm('Supprimer ce point ?')) { terre.points = terre.points.filter((x) => x.id !== p.id); majRecalage(); saveTerre(); fermerSheet(); fermerFiche(); } });
+  bind('f-del', () => { if (confirm('Supprimer ce point ?')) { supprimer('points', p.id); majRecalage(); saveTerre(); fermerSheet(); fermerFiche(); } });
   bind('f-ok', () => {
     const o = neuf ? { id: uid('p'), coord: p.coord } : terre.points.find((x) => x.id === p.id);
-    o.type = $('f-type').value; o.nom = $('f-nom').value.trim(); o.note = $('f-note').value.trim(); o.vis = $('f-vis').value;
+    o.type = $('f-type').value; o.nom = $('f-nom').value.trim(); o.note = $('f-note').value.trim(); o.vis = $('f-vis').value; o.maj = nowIso(); o.auteur = o.auteur || APPAREIL;
     if (o.type === 'repere' && cp && cp.d < 40) { o.coin = cp.p; o.recaler = !!($('f-recal') && $('f-recal').checked); } else { delete o.coin; o.recaler = false; }
     if (neuf) terre.points.push(o);
     majRecalage(); saveTerre(); fermerSheet(); fichePoint(o);
@@ -870,9 +893,8 @@ function formPoint(p) {
 // décalage = moyenne (repère trouvé − coin du cadastre) des repères cochés
 function majRecalage() {
   const reps = terre.points.filter((p) => p.type === 'repere' && p.coin && p.recaler);
-  if (!reps.length) { terre.decalage = [0, 0]; return; }
+  if (!reps.length) return;
   const dx = reps.reduce((s, p) => s + p.coord[0] - p.coin[0], 0) / reps.length, dy = reps.reduce((s, p) => s + p.coord[1] - p.coin[1], 0) / reps.length;
-  terre.decalage = [dx, dy];
   toast('Lignes recalées sur ' + reps.length + ' repère(s) : ' + fmtM(dist([0, LAT0], [dx, LAT0 + dy])), 3500);
 }
 function formZone(z) {
@@ -883,10 +905,10 @@ function formZone(z) {
     '<label class="f">NOTE</label><textarea id="f-note" placeholder="âge, densité, travaux prévus…">' + esc(z.note || '') + '</textarea>' +
     '<div class="row"><button class="btn" id="f-ok">ENREGISTRER</button>' + (neuf ? '' : '<button class="btn danger" id="f-del">SUPPRIMER</button>') + '<button class="btn ghost" id="f-x">ANNULER</button></div>');
   bind('f-x', fermerSheet);
-  bind('f-del', () => { if (confirm('Supprimer cette zone ?')) { terre.zones = terre.zones.filter((x) => x.id !== z.id); saveTerre(); fermerSheet(); fermerFiche(); } });
+  bind('f-del', () => { if (confirm('Supprimer cette zone ?')) { supprimer('zones', z.id); saveTerre(); fermerSheet(); fermerFiche(); } });
   bind('f-ok', () => {
     const o = neuf ? { id: uid('z'), coords: z.coords } : terre.zones.find((x) => x.id === z.id);
-    o.essence = $('f-ess').value; o.nom = $('f-nom').value.trim(); o.note = $('f-note').value.trim();
+    o.essence = $('f-ess').value; o.nom = $('f-nom').value.trim(); o.note = $('f-note').value.trim(); o.maj = nowIso(); o.auteur = o.auteur || APPAREIL;
     if (neuf) terre.zones.push(o); saveTerre(); fermerSheet(); ficheZone(o);
   });
 }
@@ -898,11 +920,11 @@ function formLigne(l) {
     '<label class="f">NOTE</label><textarea id="f-note">' + esc(l.note || '') + '</textarea>' +
     '<div class="row"><button class="btn" id="f-ok">ENREGISTRER</button>' + (neuf ? '' : '<button class="btn danger" id="f-del">SUPPRIMER</button>') + '<button class="btn ghost" id="f-x">ANNULER</button></div>');
   bind('f-x', fermerSheet);
-  bind('f-del', () => { if (confirm('Supprimer cette ligne ?')) { terre.lignes = terre.lignes.filter((x) => x.id !== l.id); saveTerre(); fermerSheet(); fermerFiche(); } });
+  bind('f-del', () => { if (confirm('Supprimer cette ligne ?')) { supprimer('lignes', l.id); saveTerre(); fermerSheet(); fermerFiche(); } });
   bind('f-ok', () => {
     let o = terre.lignes.find((x) => x.id === l.id);
     if (!o) { o = { id: l.id || uid('l'), coords: l.coords }; terre.lignes.push(o); }
-    o.type = $('f-type').value; o.nom = $('f-nom').value.trim(); o.note = $('f-note').value.trim();
+    o.type = $('f-type').value; o.nom = $('f-nom').value.trim(); o.note = $('f-note').value.trim(); o.maj = nowIso(); o.auteur = o.auteur || APPAREIL;
     saveTerre(); fermerSheet(); ficheLigne(o);
   });
 }
@@ -911,7 +933,7 @@ function formLigne(l) {
 function refreshStatus() {
   const n = $('st-net');
   if (!navigator.onLine) { n.textContent = store.get('horsLigne') ? 'HORS LIGNE ✓' : 'HORS LIGNE'; n.className = 'pill ' + (store.get('horsLigne') ? 'ok' : 'off'); }
-  else { n.textContent = store.get('dirty') && API ? 'À ENVOYER' : 'EN LIGNE'; n.className = 'pill ok'; }
+  else { n.textContent = store.get('dirty') && API ? 'À ENVOYER' : (API ? 'SYNCHRO ✓' : 'EN LIGNE'); n.className = 'pill ok'; }
   $('st-owner').hidden = !owner;
 }
 function registerSW() {
@@ -963,7 +985,11 @@ async function boot() {
   document.querySelectorAll('.tab').forEach((t) => {
     t.onclick = () => ({ ligne: ouvrirLigne, ajout: menuAjout, liste: menuListe, menu })[t.dataset.act]();
   });
-  window.addEventListener('online', async () => { refreshStatus(); if (!cadastre && await loadCadastre(true)) { buildRings(); renderData(); } if (store.get('dirty')) pushRemote(); });
+  window.addEventListener('online', async () => { refreshStatus(); if (!cadastre && await loadCadastre(true)) { buildRings(); renderData(); } synchro(); });
+  // synchro au retour dans l'app et chaque minute quand elle est ouverte
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') synchro(); });
+  setInterval(() => { if (document.visibilityState === 'visible' && !outil) synchro(); }, 60000);
+  synchro();
   window.addEventListener('offline', refreshStatus);
   registerSW();
 

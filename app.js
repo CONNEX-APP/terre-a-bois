@@ -2,7 +2,7 @@
    Carte hors ligne des lots du cadastre, boussole « trouver la ligne », essences, points et lignes.
    Basée sur l'app du Domaine du Doré Noir (CONNEX-APP). */
 'use strict';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 
 /* Serveur de données facultatif (Google Apps Script, voir google-apps-script/Code.gs).
    Avec le serveur : Kevin, son chum et son frère voient et modifient les mêmes données.
@@ -158,14 +158,14 @@ async function pushRemote() {
 }
 
 /* ---------- Cadastre ---------- */
-function zoneBbox(bufM = 250) {
-  const c = zone.geometry.coordinates[0];
+function zoneBbox(bufM = 250, zoneSeule = false) {
+  const c = !zoneSeule && rings.length && terre.lots.length ? rings.flatMap((r) => r.ll) : zone.geometry.coordinates[0];
   const lons = c.map((p) => p[0]), lats = c.map((p) => p[1]);
   const dLat = bufM / 111132, dLon = bufM / (111320 * Math.cos(rad(LAT0)));
   return [Math.min(...lons) - dLon, Math.min(...lats) - dLat, Math.max(...lons) + dLon, Math.max(...lats) + dLat];
 }
 function cadastreQueryUrl() {
-  const b = zoneBbox(250);
+  const b = zoneBbox(250, true);
   const q = new URLSearchParams({ geometry: b.join(','), geometryType: 'esriGeometryEnvelope', inSR: '4326', spatialRel: 'esriSpatialRelIntersects',
     outFields: 'NO_LOT', returnGeometry: 'true', outSR: '4326', f: 'geojson' });
   return CADASTRE_URL + '?' + q.toString();
@@ -191,7 +191,8 @@ function normaliser(j) { j.features = (j.features || []).filter((f) => f.geometr
 const shift = (p) => [p[0] + terre.decalage[0], p[1] + terre.decalage[1]];
 function lotFeatures(shifted = true) {
   if (!cadastre) return [];
-  return cadastre.features.map((f) => {
+  const nos = terre.lots.length && !pickLots;
+  return cadastre.features.filter((f) => !nos || terre.lots.includes(f.properties.lot)).map((f) => {
     const g = JSON.parse(JSON.stringify(f.geometry));
     if (shifted) { const polys = g.type === 'Polygon' ? [g.coordinates] : g.coordinates; polys.forEach((poly) => poly.forEach((r) => r.forEach((p, i) => { r[i] = shift(p); }))); }
     return { type: 'Feature', properties: { lot: f.properties.lot, choisi: terre.lots.includes(f.properties.lot) }, geometry: g };
@@ -284,7 +285,7 @@ function buildStyle() {
   layers.push(
     { id: 'ess-fill', type: 'fill', source: 'ess', layout: vis(essOn), paint: { 'fill-color': ['get', 'c'], 'fill-opacity': 0.32 } },
     { id: 'ess-ligne', type: 'line', source: 'ess', layout: vis(essOn), paint: { 'line-color': ['get', 'c'], 'line-width': 1.6 } },
-    { id: 'zone-ligne', type: 'line', source: 'zone', paint: { 'line-color': '#F7DBA7', 'line-width': 1.2, 'line-opacity': 0.5, 'line-dasharray': [4, 3] } },
+    { id: 'zone-ligne', type: 'line', source: 'zone', layout: vis(!terre.lots.length), paint: { 'line-color': '#F7DBA7', 'line-width': 1.2, 'line-opacity': 0.5, 'line-dasharray': [4, 3] } },
     { id: 'lots-fill', type: 'fill', source: 'lots', layout: vis(lotsOn), paint: { 'fill-color': '#FFE14D', 'fill-opacity': ['case', ['==', ['get', 'choisi'], true], 0.10, 0.0] } },
     { id: 'lots-halo', type: 'line', source: 'lots', layout: vis(lotsOn), paint: { 'line-color': '#000', 'line-opacity': 0.6, 'line-width': ['case', ['==', ['get', 'choisi'], true], 6, 3] } },
     { id: 'lots-ligne', type: 'line', source: 'lots', layout: vis(lotsOn), paint: { 'line-color': ['case', ['==', ['get', 'choisi'], true], '#FFE14D', '#F2F2F2'], 'line-width': ['case', ['==', ['get', 'choisi'], true], 3, 1.2], 'line-opacity': ['case', ['==', ['get', 'choisi'], true], 1, 0.75] } },
@@ -309,6 +310,7 @@ function buildStyle() {
 function reloadStyle() { if (map) { map.setStyle(buildStyle()); } }
 function renderData() {
   if (!map || !map.getSource('lots')) return;
+  setLayerVis(['zone-ligne'], !terre.lots.length || pickLots);
   map.getSource('lots').setData(dataLots());
   map.getSource('coins').setData(dataCoins());
   map.getSource('ess').setData(dataEss());
@@ -756,7 +758,7 @@ function longPress(el, fn, ms = 700) {
 function debutChoixLots() {
   fermerSheet(); fermerFiche();
   if (!cadastre) { toast('Charge d\'abord le cadastre : MENU → Télécharger.'); return; }
-  pickLots = true; lotsOn = true; setLayerVis(['lots-fill', 'lots-halo', 'lots-ligne', 'lots-num', 'coins'], true);
+  pickLots = true; lotsOn = true; renderData(); setLayerVis(['lots-fill', 'lots-halo', 'lots-ligne', 'lots-num', 'coins'], true);
   map.setPaintProperty('lots-fill', 'fill-opacity', ['case', ['==', ['get', 'choisi'], true], 0.3, 0.05]);
   outilUI('Touche les lots qui font partie de la terre (jaune = choisi).', { undo: false, walk: false });
   $('o-ok').onclick = finChoixLots; $('o-cancel').onclick = finChoixLots;

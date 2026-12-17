@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="fr-CA">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<title>La Terre à bois — Chez les Marchand</title>
+<meta name="theme-color" content="#171C14">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Terre à bois">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;600;700&family=Barlow+Condensed:wght@600;700&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="vendor/maplibre-gl.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- Barre du haut -->
+  <header id="top">
+    <img id="logo" src="icons/logo.png" alt="La Terre à bois">
+    <div class="titre">
+      <b>LA TERRE À BOIS</b>
+      <span>CHEZ LES MARCHAND</span>
+    </div>
+    <div id="statut">
+      <span id="st-net" class="pill">—</span>
+      <span id="st-owner" class="pill own" hidden>PROPRIO</span>
+    </div>
+  </header>
+
+  <!-- Carte -->
+  <div id="map"></div>
+
+  <!-- Boutons de carte -->
+  <div id="map-btns">
+    <button id="b-sat" class="mbtn on" title="Satellite">SAT</button>
+    <button id="b-lots" class="mbtn on" title="Lignes de lots">LOTS</button>
+    <button id="b-ess" class="mbtn on" title="Essences">ESS</button>
+    <button id="b-zone" class="mbtn" title="Voir toute la terre">⌂</button>
+    <button id="b-loc" class="mbtn" title="Me suivre">◎</button>
+  </div>
+
+  <!-- Encadré GPS -->
+  <div id="gps-box" hidden></div>
+
+  <!-- Panneau « trouver la ligne » -->
+  <section id="ligne" class="panel" hidden>
+    <div class="ln-top">
+      <div class="ln-arrow-wrap"><div id="ln-arrow" class="arrow"></div><div id="ln-n" class="nord">N</div></div>
+      <div class="ln-info">
+        <div id="ln-dist" class="big">—</div>
+        <div id="ln-dir" class="muted">Recherche du GPS…</div>
+        <div id="ln-side" class="side">—</div>
+      </div>
+    </div>
+    <div class="ln-grid">
+      <div><span class="lbl">CAP DE LA LIGNE</span><b id="ln-cap">—</b></div>
+      <div><span class="lbl">PROCHAIN COIN</span><b id="ln-coin">—</b></div>
+      <div><span class="lbl">PRÉCISION GPS</span><b id="ln-acc">—</b></div>
+    </div>
+    <div id="ln-suivi" class="suivi" hidden>
+      <div class="derive"><div id="ln-bar" class="bar"></div><div class="axe"></div></div>
+      <div id="ln-derive" class="muted">—</div>
+    </div>
+    <div class="row">
+      <button id="ln-follow" class="btn">SUIVRE LA LIGNE</button>
+      <button id="ln-compass" class="btn ghost">BOUSSOLE</button>
+      <button id="ln-close" class="btn ghost">FERMER</button>
+    </div>
+  </section>
+
+  <!-- Fiche (point, zone, ligne, lot) -->
+  <section id="fiche" class="panel" hidden></section>
+
+  <!-- Barre d'outils propriétaire -->
+  <div id="outil" class="panel" hidden>
+    <div id="outil-txt" class="muted">—</div>
+    <div class="row">
+      <button id="o-undo" class="btn ghost">↶ RETOUR</button>
+      <button id="o-walk" class="btn ghost">⦿ ICI (GPS)</button>
+      <button id="o-ok" class="btn">TERMINER</button>
+      <button id="o-cancel" class="btn ghost">ANNULER</button>
+    </div>
+  </div>
+
+  <!-- Onglets du bas -->
+  <nav id="tabs">
+    <button class="tab" data-act="ligne"><i>➤</i><span>LIGNE</span></button>
+    <button class="tab" data-act="ajout"><i>＋</i><span>AJOUTER</span></button>
+    <button class="tab" data-act="liste"><i>☰</i><span>LISTE</span></button>
+    <button class="tab" data-act="menu"><i>⚙</i><span>MENU</span></button>
+  </nav>
+
+  <!-- Feuille (menus) -->
+  <div id="sheet-bg" hidden></div>
+  <section id="sheet" hidden></section>
+
+  <div id="toast" hidden></div>
+</div>
+<script src="vendor/maplibre-gl.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

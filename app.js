@@ -2,7 +2,7 @@
    Carte hors ligne des lots du cadastre, boussole « trouver la ligne », essences, points et lignes.
    Basée sur l'app du Domaine du Doré Noir (CONNEX-APP). */
 'use strict';
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.0.2';
 
 /* Serveur de données facultatif (Google Apps Script, voir google-apps-script/Code.gs).
    Avec le serveur : Kevin, son chum et son frère voient et modifient les mêmes données.
@@ -129,7 +129,7 @@ let suivi = null;         // { ri, dir } : ligne suivie
 let outil = null;         // dessin en cours
 let pickLots = false;     // mode choix des lots
 
-const VIDE = () => ({ version: 1, maj: null, lots: [], decalage: [0, 0], points: [], lignes: [], zones: [] });
+const VIDE = () => ({ version: 1, maj: null, lots: [], voisins: [], decalage: [0, 0], points: [], lignes: [], zones: [] });
 
 /* ---------- Données de la terre ---------- */
 function saveTerre(push = true) {
@@ -143,8 +143,9 @@ async function loadTerre() {
   let pub = null;
   try { pub = await (await fetch('data/terre.json', { cache: 'no-cache' })).json(); } catch (e) {}
   if (API && navigator.onLine) { try { const j = await (await fetch(API + '?f=terre')).json(); if (j && j.data) pub = j.data; } catch (e) {} }
-  if (local && (store.get('dirty') || !pub || (local.maj || '') >= (pub.maj || ''))) terre = local;
-  else terre = pub || VIDE();
+  // la version publiée (GitHub ou serveur) gagne si elle est plus récente que celle de l'appareil
+  if (local && (!pub || (local.maj || '') >= (pub.maj || ''))) terre = local;
+  else { terre = pub || VIDE(); store.set('terre', terre); store.set('dirty', false); }
   terre = Object.assign(VIDE(), terre);
 }
 async function pushRemote() {
@@ -192,10 +193,10 @@ const shift = (p) => [p[0] + terre.decalage[0], p[1] + terre.decalage[1]];
 function lotFeatures(shifted = true) {
   if (!cadastre) return [];
   const nos = terre.lots.length && !pickLots;
-  return cadastre.features.filter((f) => !nos || terre.lots.includes(f.properties.lot)).map((f) => {
+  return cadastre.features.filter((f) => !nos || terre.lots.includes(f.properties.lot) || terre.voisins.includes(f.properties.lot)).map((f) => {
     const g = JSON.parse(JSON.stringify(f.geometry));
     if (shifted) { const polys = g.type === 'Polygon' ? [g.coordinates] : g.coordinates; polys.forEach((poly) => poly.forEach((r) => r.forEach((p, i) => { r[i] = shift(p); }))); }
-    return { type: 'Feature', properties: { lot: f.properties.lot, choisi: terre.lots.includes(f.properties.lot) }, geometry: g };
+    return { type: 'Feature', properties: { lot: f.properties.lot, choisi: terre.lots.includes(f.properties.lot), voisin: terre.voisins.includes(f.properties.lot) }, geometry: g };
   });
 }
 // coins : sommets où la ligne tourne de plus de 12°
@@ -240,7 +241,7 @@ function dataEtiq() {
   const f = [];
   lotFeatures(true).forEach((x) => { const polys = x.geometry.type === 'Polygon' ? [x.geometry.coordinates] : x.geometry.coordinates;
     const big = polys.reduce((a, b) => (areaM2(b[0]) > areaM2(a[0]) ? b : a));
-    f.push({ type: 'Feature', properties: { k: 'lot', t: x.properties.lot, choisi: x.properties.choisi }, geometry: { type: 'Point', coordinates: centre(big[0]) } }); });
+    f.push({ type: 'Feature', properties: { k: 'lot', t: x.properties.voisin ? x.properties.lot + '\nvoisin' : x.properties.lot, choisi: x.properties.choisi, voisin: x.properties.voisin }, geometry: { type: 'Point', coordinates: centre(big[0]) } }); });
   terre.zones.forEach((z) => { const e = ESSENCES[z.essence] || ESSENCES.autre;
     f.push({ type: 'Feature', properties: { k: 'ess', t: z.nom || e.nom, c: e.c }, geometry: { type: 'Point', coordinates: centre(ferme(z.coords)) } }); });
   return fc(f);
@@ -287,8 +288,11 @@ function buildStyle() {
     { id: 'ess-ligne', type: 'line', source: 'ess', layout: vis(essOn), paint: { 'line-color': ['get', 'c'], 'line-width': 1.6 } },
     { id: 'zone-ligne', type: 'line', source: 'zone', layout: vis(!terre.lots.length), paint: { 'line-color': '#F7DBA7', 'line-width': 1.2, 'line-opacity': 0.5, 'line-dasharray': [4, 3] } },
     { id: 'lots-fill', type: 'fill', source: 'lots', layout: vis(lotsOn), paint: { 'fill-color': '#FFE14D', 'fill-opacity': ['case', ['==', ['get', 'choisi'], true], 0.10, 0.0] } },
-    { id: 'lots-halo', type: 'line', source: 'lots', layout: vis(lotsOn), paint: { 'line-color': '#000', 'line-opacity': 0.6, 'line-width': ['case', ['==', ['get', 'choisi'], true], 6, 3] } },
-    { id: 'lots-ligne', type: 'line', source: 'lots', layout: vis(lotsOn), paint: { 'line-color': ['case', ['==', ['get', 'choisi'], true], '#FFE14D', '#F2F2F2'], 'line-width': ['case', ['==', ['get', 'choisi'], true], 3, 1.2], 'line-opacity': ['case', ['==', ['get', 'choisi'], true], 1, 0.75] } },
+    { id: 'lots-halo', type: 'line', source: 'lots', filter: ['!=', ['get', 'voisin'], true], layout: vis(lotsOn), paint: { 'line-color': '#000', 'line-opacity': 0.6, 'line-width': ['case', ['==', ['get', 'choisi'], true], 6, 3] } },
+    { id: 'voisins-fill', type: 'fill', source: 'lots', filter: ['==', ['get', 'voisin'], true], layout: vis(lotsOn), paint: { 'fill-color': '#FF9A4D', 'fill-opacity': 0.08 } },
+    { id: 'voisins-halo', type: 'line', source: 'lots', filter: ['==', ['get', 'voisin'], true], layout: vis(lotsOn), paint: { 'line-color': '#000', 'line-opacity': 0.6, 'line-width': 4 } },
+    { id: 'voisins-ligne', type: 'line', source: 'lots', filter: ['==', ['get', 'voisin'], true], layout: vis(lotsOn), paint: { 'line-color': '#FF9A4D', 'line-width': 2, 'line-dasharray': [3, 2] } },
+    { id: 'lots-ligne', type: 'line', source: 'lots', filter: ['!=', ['get', 'voisin'], true], layout: vis(lotsOn), paint: { 'line-color': ['case', ['==', ['get', 'choisi'], true], '#FFE14D', '#F2F2F2'], 'line-width': ['case', ['==', ['get', 'choisi'], true], 3, 1.2], 'line-opacity': ['case', ['==', ['get', 'choisi'], true], 1, 0.75] } },
     { id: 'lignes-halo', type: 'line', source: 'lignes', layout: { 'line-cap': 'round', 'line-join': 'round' }, paint: { 'line-color': '#000', 'line-opacity': 0.5, 'line-width': ['+', ['get', 'w'], 2] } },
     ...Object.entries(LIGNES).map(([k, t]) => ({ id: 'ligne-' + k, type: 'line', source: 'lignes', filter: ['==', ['get', 'type'], k],
       layout: { 'line-cap': t.d ? 'butt' : 'round', 'line-join': 'round' }, paint: Object.assign({ 'line-color': t.c, 'line-width': t.w }, t.d ? { 'line-dasharray': t.d } : {}) })),
@@ -296,7 +300,7 @@ function buildStyle() {
     { id: 'cible-pied', type: 'line', source: 'cible', filter: ['==', ['get', 'k'], 'pied'], paint: { 'line-color': '#FFFFFF', 'line-width': 2, 'line-dasharray': [1, 1] } },
     { id: 'coins', type: 'circle', source: 'coins', layout: vis(lotsOn), minzoom: 13.5, paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 14, 3, 18, 7], 'circle-color': '#FF7A2E', 'circle-stroke-color': '#000', 'circle-stroke-width': 1.5 } },
     { id: 'lots-num', type: 'symbol', source: 'etiq', filter: ['==', ['get', 'k'], 'lot'], layout: Object.assign(vis(lotsOn), { 'text-field': ['get', 't'], 'text-font': [FONT], 'text-size': ['case', ['==', ['get', 'choisi'], true], 14, 11], 'text-allow-overlap': false }),
-      paint: { 'text-color': ['case', ['==', ['get', 'choisi'], true], '#FFE14D', '#FFFFFF'], 'text-halo-color': '#000', 'text-halo-width': 1.6 } },
+      paint: { 'text-color': ['case', ['==', ['get', 'choisi'], true], '#FFE14D', ['==', ['get', 'voisin'], true], '#FF9A4D', '#FFFFFF'], 'text-halo-color': '#000', 'text-halo-width': 1.6 } },
     { id: 'ess-nom', type: 'symbol', source: 'etiq', filter: ['==', ['get', 'k'], 'ess'], minzoom: 15, layout: Object.assign(vis(essOn), { 'text-field': ['get', 't'], 'text-font': [FONT], 'text-size': 11 }),
       paint: { 'text-color': ['get', 'c'], 'text-halo-color': '#000', 'text-halo-width': 1.4 } },
     { id: 'dessin-fill', type: 'fill', source: 'dessin', filter: ['==', '$type', 'Polygon'], paint: { 'fill-color': '#FF7A2E', 'fill-opacity': 0.2 } },
@@ -466,7 +470,7 @@ function majLigne() {
   const ici = ancreLot(P), side = $('ln-side');
   if (terre.lots.length) {
     const dedans = ici && ici.choisi;
-    side.textContent = dedans ? 'DANS VOTRE TERRE · lot ' + ici.lot : 'HORS DE VOTRE TERRE' + (ici ? ' · lot ' + ici.lot : '');
+    side.textContent = dedans ? 'DANS VOTRE TERRE · lot ' + ici.lot : (ici && ici.voisin ? 'TERRE VOISINE · lot ' + ici.lot : 'HORS DE VOTRE TERRE' + (ici ? ' · lot ' + ici.lot : ''));
     side.className = 'side ' + (dedans ? 'in' : 'out');
   } else { side.textContent = ici ? 'Lot ' + ici.lot : 'Hors des lots chargés'; side.className = 'side'; }
   $('ln-dist').textContent = fmtM(best.d); derniereD = best.d;
@@ -536,10 +540,11 @@ function distIci(ll) { return pos ? ' · à ' + fmtM(dist(pos, ll)) + ' (' + dir
 function ficheLot(lot, ll) {
   const f = lotFeatures(true).filter((x) => x.properties.lot === lot);
   const a = f.reduce((s, x) => s + (x.geometry.type === 'Polygon' ? [x.geometry.coordinates] : x.geometry.coordinates).reduce((t, p) => t + areaM2(p[0]), 0), 0);
-  const choisi = terre.lots.includes(lot);
+  const choisi = terre.lots.includes(lot), voisin = terre.voisins.includes(lot);
   const act = [];
   if (owner) act.push([choisi ? 'RETIRER DE NOTRE TERRE' : 'AJOUTER À NOTRE TERRE', () => { toggleLot(lot); ficheLot(lot, ll); }, choisi ? 'ghost' : '']);
-  fiche('<h3>Lot ' + esc(lot) + '</h3><p class="muted">' + (choisi ? 'Fait partie de la terre' : 'Lot voisin') + ' · ' + fmtHa(a) + '</p>' +
+  if (owner && !choisi) act.push([voisin ? 'RETIRER DES VOISINS' : 'MARQUER VOISIN', () => { const i = terre.voisins.indexOf(lot); if (i >= 0) terre.voisins.splice(i, 1); else terre.voisins.push(lot); saveTerre(); ficheLot(lot, ll); }, 'ghost']);
+  fiche('<h3>Lot ' + esc(lot) + '</h3><p class="muted">' + (choisi ? 'Fait partie de la terre' : voisin ? 'Terre voisine' : 'Lot voisin') + ' · ' + fmtHa(a) + '</p>' +
     '<p class="small muted">Superficie calculée sur le plan du cadastre (illustratif). Seul un arpenteur-géomètre fixe la limite.</p>', act);
 }
 function fichePoint(p) {
@@ -594,7 +599,7 @@ function menuAjout() {
   bind('a-lots', debutChoixLots);
 }
 function menuListe() {
-  const lots = terre.lots.map((l) => '<div class="item" data-lot="' + esc(l) + '"><span class="sw" style="background:#FFE14D"></span><div class="t"><b>Lot ' + esc(l) + '</b></div></div>').join('');
+  const lots = terre.voisins.map((l) => '<div class="item" data-lot="' + esc(l) + '"><span class="sw" style="background:#FF9A4D"></span><div class="t"><b>Lot ' + esc(l) + '</b><span>Terre voisine</span></div></div>').join('') + terre.lots.map((l) => '<div class="item" data-lot="' + esc(l) + '"><span class="sw" style="background:#FFE14D"></span><div class="t"><b>Lot ' + esc(l) + '</b></div></div>').join('');
   const zones = terre.zones.map((z) => { const e = ESSENCES[z.essence] || ESSENCES.autre;
     return '<div class="item" data-z="' + z.id + '"><span class="sw" style="background:' + e.c + '"></span><div class="t"><b>' + esc(z.nom || e.nom) + '</b><span>' + esc(e.nom) + ' · ' + fmtHa(areaM2(ferme(z.coords))) + '</span></div></div>'; }).join('');
   const pts = terre.points.filter((p) => owner || p.vis !== 'moi').map((p) => { const t = POINTS[p.type] || POINTS.autre;
@@ -766,7 +771,7 @@ function debutChoixLots() {
 }
 function toggleLot(lot) {
   const i = terre.lots.indexOf(lot);
-  if (i >= 0) terre.lots.splice(i, 1); else terre.lots.push(lot);
+  if (i >= 0) terre.lots.splice(i, 1); else { terre.lots.push(lot); terre.voisins = terre.voisins.filter((v) => v !== lot); }
   saveTerre(!pickLots);
   if (pickLots) $('outil-txt').textContent = terre.lots.length + ' lot(s) choisi(s) : ' + terre.lots.join(', ');
 }
@@ -944,7 +949,7 @@ async function boot() {
 
   longPress($('logo'), demanderNip);
   $('b-sat').onclick = () => { satOn = !satOn; $('b-sat').classList.toggle('on', satOn); setLayerVis(['satellite'], satOn); };
-  $('b-lots').onclick = () => { lotsOn = !lotsOn; $('b-lots').classList.toggle('on', lotsOn); setLayerVis(['lots-fill', 'lots-halo', 'lots-ligne', 'lots-num', 'coins'], lotsOn); };
+  $('b-lots').onclick = () => { lotsOn = !lotsOn; $('b-lots').classList.toggle('on', lotsOn); setLayerVis(['lots-fill', 'lots-halo', 'lots-ligne', 'lots-num', 'coins', 'voisins-fill', 'voisins-halo', 'voisins-ligne'], lotsOn); };
   $('b-ess').onclick = () => { essOn = !essOn; $('b-ess').classList.toggle('on', essOn); setLayerVis(['ess-fill', 'ess-ligne', 'ess-nom'], essOn); };
   $('b-zone').onclick = fitZone;
   $('b-loc').onclick = () => {

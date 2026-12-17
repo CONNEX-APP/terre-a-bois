@@ -2,13 +2,13 @@
    Carte hors ligne des lots du cadastre, boussole « trouver la ligne », essences, points et lignes.
    Basée sur l'app du Domaine du Doré Noir (CONNEX-APP). */
 'use strict';
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.1.1';
 
 /* Serveur de données facultatif (Google Apps Script, voir google-apps-script/Code.gs).
    Avec le serveur : Kevin, son chum et son frère voient et modifient les mêmes données.
    Laisser vide : les données restent sur l'appareil et se partagent avec MENU → Exporter
    (puis en remplaçant data/terre.json sur GitHub). */
-const API = '';
+const API = 'https://script.google.com/macros/s/AKfycbya1q5nsYXKAmFRrCWpt1RXBf1TNPCtVQ0luqcDp2DP1gnjKH8TM0CA2l-A3nXDAQ6nGw/exec';
 
 const TILEJSON = 'https://tiles.openfreemap.org/planet';
 const GLYPHS = 'https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf';

@@ -1,5 +1,5 @@
 /* Service worker — La Terre à bois */
-const VERSION = '1.1.0';
+const VERSION = '1.1.1';
 const APP_CACHE = 'app-' + VERSION;
 const TILE_CACHE = 'tuiles-v1', SAT_CACHE = 'satellite-v1', FONT_CACHE = 'polices-v1', DATA_CACHE = 'donnees-v1';
 const SHELL = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'vendor/maplibre-gl.js', 'vendor/maplibre-gl.css',
